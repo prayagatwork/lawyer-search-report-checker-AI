@@ -1,0 +1,87 @@
+{
+  "date": "2026-09-19",
+  "sample": "Shree Vinayak Developers, seven-page PDF",
+  "local_model": "qwen3.5:4b",
+  "local_model_digest": "2a654d98e6fba55d452b7043684e9b57a947e393bbffa62485a7aac05ee4eefd",
+  "context_tokens": 16384,
+  "review_mode": "reasoned",
+  "assessment_model": "gpt-6-astra",
+  "combined_supported_findings": 8,
+  "combined_unsupported_findings": 0,
+  "all_final_findings_detected_by": "explicit document checks",
+  "development_sample_not_unseen": true,
+  "checks": [
+    {
+      "check": "Conversion permission contradiction",
+      "model_only": "partial",
+      "combined": "covered",
+      "combined_finding_ids": [
+        "F05"
+      ]
+    },
+    {
+      "check": "Revenue mutation contradiction",
+      "model_only": "partial",
+      "combined": "covered",
+      "combined_finding_ids": [
+        "F06"
+      ]
+    },
+    {
+      "check": "Wrong deceased person in death-certificate narrative",
+      "model_only": "covered",
+      "combined": "covered",
+      "combined_finding_ids": [
+        "F01"
+      ]
+    },
+    {
+      "check": "T.P. Scheme number mismatch",
+      "model_only": "missed",
+      "combined": "covered",
+      "combined_finding_ids": [
+        "F02"
+      ]
+    },
+    {
+      "check": "Tax payment evidence missing",
+      "model_only": "covered",
+      "combined": "covered",
+      "combined_finding_ids": [
+        "F03"
+      ]
+    },
+    {
+      "check": "Municipal mutation evidence missing",
+      "model_only": "missed",
+      "combined": "covered",
+      "combined_finding_ids": [
+        "F04"
+      ]
+    },
+    {
+      "check": "Permissions/plans review not evidenced",
+      "model_only": "missed",
+      "combined": "covered",
+      "combined_finding_ids": [
+        "F05"
+      ]
+    },
+    {
+      "check": "Unspecified unavailable search records versus title opinion",
+      "model_only": "covered",
+      "combined": "covered",
+      "combined_finding_ids": [
+        "F07"
+      ]
+    },
+    {
+      "check": "Original-document collection timing unclear",
+      "model_only": "partial",
+      "combined": "covered",
+      "combined_finding_ids": [
+        "F08"
+      ]
+    }
+  ]
+}

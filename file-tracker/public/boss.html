@@ -1,0 +1,630 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>File tracker – Boss</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="brand-mark">F</span><span>File tracker</span></div>
+  <div class="user-chip"><span class="online-dot"></span>Boss workspace</div>
+</header>
+<main id="app" class="page"><div class="loading-card"><span class="spinner"></span> Loading workspace…</div></main>
+
+<script type="module">
+import { fmt, fmtDate, esc, api } from '/common.js';
+
+const app = document.getElementById('app');
+let state = null;
+let search = '';
+let month = '';
+let activeTab = 'all';
+let statsMonth = '';
+let statsVisible = false;
+let notice = '';
+let draft = { bank_name: '', applicant_name: '', employee_id: '' };
+const monthFormatter = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Kolkata',
+  year: 'numeric',
+  month: '2-digit'
+});
+
+async function load() {
+  try {
+    state = await api('/api/boss');
+    render();
+  } catch (error) {
+    app.innerHTML = `<section class="empty-state error-state"><div class="empty-icon">!</div><h1>Couldn’t load the workspace</h1><p>${esc(error.message)}</p><button id="retry" type="button">Try again</button></section>`;
+  }
+}
+
+function activeEmployees() {
+  return state.employees.filter(employee => employee.active);
+}
+
+function employeeOptions(selected, includeInactive = false) {
+  return state.employees.filter(employee => employee.active || (includeInactive && employee.id === Number(selected)))
+    .map(employee => `<option value="${employee.id}" ${employee.id === Number(selected) ? 'selected' : ''}>${esc(employee.name)}${employee.active ? '' : ' (inactive)'}</option>`).join('');
+}
+
+function monthKey(value) {
+  const parts = monthFormatter.formatToParts(new Date(value));
+  const year = parts.find(part => part.type === 'year')?.value;
+  const monthNumber = parts.find(part => part.type === 'month')?.value;
+  return `${year}-${monthNumber}`;
+}
+
+function monthLabel(key) {
+  const [year, monthNumber] = key.split('-').map(Number);
+  return new Date(Date.UTC(year, monthNumber - 1, 1)).toLocaleDateString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    month: 'long',
+    year: 'numeric'
+  });
+}
+
+function monthOptions() {
+  const months = [...new Set(state.files.map(file => monthKey(file.created_at)))].sort().reverse();
+  if (month && !months.includes(month)) month = '';
+  return months.map(key => `<option value="${key}" ${key === month ? 'selected' : ''}>${monthLabel(key)}</option>`).join('');
+}
+
+function exportLabel() {
+  return month ? `Export ${monthLabel(month)}` : 'Export all months';
+}
+
+function statusKey(file) {
+  const latest = (file.updates || []).at(-1)?.type;
+  return latest === 'Query' ? 'query' : latest === 'Report' ? 'submitted' : 'active';
+}
+
+function tabCount(status) {
+  return status === 'all' ? state.files.length : state.files.filter(file => statusKey(file) === status).length;
+}
+
+function groupedFilesHtml() {
+  const groups = new Map();
+  state.files.forEach(file => {
+    const key = monthKey(file.created_at);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(file);
+  });
+  return [...groups.entries()].sort(([a], [b]) => b.localeCompare(a)).map(([key, files]) => `
+    <section class="month-group" data-month-group data-month="${key}">
+      <div class="month-heading"><h3>${monthLabel(key)}</h3><span data-month-count>${files.length} files</span></div>
+      ${files.map(fileHtml).join('')}
+    </section>`).join('');
+}
+
+function assignmentMonths() {
+  return [...new Set(state.files.flatMap(file =>
+    (file.history || []).map(assignment => monthKey(assignment.at))
+  ))].sort().reverse();
+}
+
+function statsMonthOptions() {
+  return assignmentMonths().map(key =>
+    `<option value="${key}" ${key === statsMonth ? 'selected' : ''}>${monthLabel(key)}</option>`
+  ).join('');
+}
+
+function dayOfMonth(value) {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit'
+  }).formatToParts(new Date(value));
+  return Number(parts.find(part => part.type === 'day')?.value);
+}
+
+function dateHeading(year, monthNumber, day) {
+  const weekday = new Date(Date.UTC(year, monthNumber - 1, day)).toLocaleDateString('en-IN', {
+    timeZone: 'UTC',
+    weekday: 'short'
+  });
+  return `<span>${day}</span><small>${weekday}</small>`;
+}
+
+function statsMatrixHtml() {
+  if (!statsMonth) {
+    return `<div class="monthly-stats"><div class="empty-state compact"><div class="empty-icon">▦</div><h3>No assignment history yet</h3><p>Monthly statistics will appear after files are assigned.</p></div></div>`;
+  }
+
+  const [year, monthNumber] = statsMonth.split('-').map(Number);
+  const days = Array.from({ length: new Date(Date.UTC(year, monthNumber, 0)).getUTCDate() }, (_, index) => index + 1);
+  const assignments = state.files.flatMap(file =>
+    (file.history || [])
+      .filter(assignment => monthKey(assignment.at) === statsMonth)
+      .map(assignment => ({ ...assignment, day: dayOfMonth(assignment.at), file_id: file.sr_no }))
+  );
+  const counts = new Map();
+  assignments.forEach(assignment => {
+    const key = `${assignment.employee_id}:${assignment.day}`;
+    counts.set(key, (counts.get(key) || 0) + 1);
+  });
+  const dailyTotals = days.map(day =>
+    assignments.filter(assignment => assignment.day === day).length
+  );
+  const busiestCount = Math.max(0, ...dailyTotals);
+  const busiestDay = busiestCount ? dailyTotals.indexOf(busiestCount) + 1 : null;
+  const assignedEmployees = new Set(assignments.map(assignment => assignment.employee_id)).size;
+
+  const rows = state.employees.map(employee => {
+    const dailyCells = days.map(day => {
+      const count = counts.get(`${employee.id}:${day}`) || 0;
+      return `<td class="stats-number ${count ? 'has-count' : ''}">${count}</td>`;
+    }).join('');
+    const total = days.reduce((sum, day) => sum + (counts.get(`${employee.id}:${day}`) || 0), 0);
+    return `<tr>
+      <th scope="row" class="stats-employee"><span class="stats-avatar">${esc(employee.name.charAt(0).toUpperCase() || '?')}</span><span><strong>${esc(employee.name)}</strong><small>${employee.active ? 'Active' : 'Inactive'}</small></span></th>
+      ${dailyCells}
+      <td class="stats-number stats-total">${total}</td>
+    </tr>`;
+  }).join('');
+
+  return `<div class="monthly-stats" id="monthlyStats">
+    <div class="stats-matrix-heading">
+      <div><p class="eyebrow">Assignment overview</p><h3>Employee stats</h3><p>Files assigned each day, including reassignments.</p></div>
+      <div class="month-control stats-month-control"><label for="statsMonthFilter">Statistics month</label><select id="statsMonthFilter">${statsMonthOptions()}</select></div>
+    </div>
+    <div class="matrix-summary">
+      <div><strong>${assignments.length}</strong><span>Assignments</span></div>
+      <div><strong>${assignedEmployees}</strong><span>Employees assigned</span></div>
+      <div><strong>${busiestDay ? `${busiestDay} ${monthLabel(statsMonth).split(' ')[0]}` : '—'}</strong><span>${busiestCount ? `Busiest date · ${busiestCount} files` : 'No assignments'}</span></div>
+    </div>
+    <div class="stats-table-wrap">
+      <table class="stats-table">
+        <thead><tr><th class="stats-employee">Employee</th>${days.map(day => `<th>${dateHeading(year, monthNumber, day)}</th>`).join('')}<th class="stats-total">Total</th></tr></thead>
+        <tbody>
+          ${rows}
+          <tr class="stats-totals-row"><th class="stats-employee">Daily total</th>${dailyTotals.map(total => `<td class="stats-number">${total}</td>`).join('')}<td class="stats-number stats-total">${assignments.length}</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="stats-note">Counts use assignment-history dates in India time. Reassigning a file creates a new assignment entry on that date.</p>
+  </div>`;
+}
+
+function render() {
+  const employees = activeEmployees();
+  if (!employees.some(employee => String(employee.id) === String(draft.employee_id))) {
+    const preferredEmployee = employees.find(employee => employee.name.trim().toLowerCase() !== '/all') || employees[0];
+    draft.employee_id = preferredEmployee ? String(preferredEmployee.id) : '';
+  }
+  const updateCount = state.files.reduce((total, file) => total + file.updates.length, 0);
+  const availableStatsMonths = assignmentMonths();
+  if (!availableStatsMonths.includes(statsMonth)) statsMonth = availableStatsMonths[0] || '';
+
+  app.innerHTML = `
+    <div class="page-heading boss-heading">
+      <div><p class="eyebrow">Overview</p><h1>File workspace</h1><p>Create, assign, and track every application in one place.</p></div>
+      <div class="stats">
+        <div class="stat-card"><strong>${state.files.length}</strong><span>Total files</span></div>
+        <div class="stat-card"><strong>${employees.length}</strong><span>Active employees</span></div>
+        <div class="stat-card"><strong>${updateCount}</strong><span>Updates</span></div>
+      </div>
+    </div>
+
+    ${notice ? `<div class="notice success" role="status"><span>✓</span>${esc(notice)}</div>` : ''}
+
+    <section class="panel create-panel">
+      <div class="panel-heading"><div><p class="eyebrow">Quick action</p><h2>Create a new file</h2><p>Enter the details and choose who should receive it.</p></div><span class="next-number">Next file <strong>#${state.nextSrNo}</strong></span></div>
+      ${employees.length ? `
+      <form id="newFileForm" novalidate>
+        <div class="create-grid">
+          <div class="field"><label for="bank">Bank name</label><input id="bank" name="bank_name" value="${esc(draft.bank_name)}" autocomplete="organization" placeholder="e.g. HDFC Bank" required></div>
+          <div class="field"><label for="applicant">Applicant name</label><input id="applicant" name="applicant_name" value="${esc(draft.applicant_name)}" autocomplete="name" placeholder="e.g. Rahul Shah" required></div>
+          <div class="field"><label for="employee">Assign employee</label><select id="employee" name="employee_id" required>${employeeOptions(draft.employee_id)}</select></div>
+          <button id="saveFile" type="submit" class="primary-action"><span>Save file</span><span aria-hidden="true">→</span></button>
+        </div>
+        <p id="saveStatus" class="form-status" role="status" aria-live="polite"></p>
+      </form>` : `<div class="empty-inline"><p>Add an employee below before creating your first file.</p><a href="#employees">Go to employees ↓</a></div>`}
+    </section>
+
+    <section class="panel files-panel">
+      <div class="panel-heading">
+        <div><h2>All files</h2><p id="fileCount">${state.files.length} ${state.files.length === 1 ? 'file' : 'files'} in your workspace</p></div>
+      </div>
+      ${state.files.length ? `<div class="filter-toolbar">
+        <div class="search-control"><span aria-hidden="true">⌕</span><input id="fileSearch" type="search" value="${esc(search)}" placeholder="Search bank, applicant or employee" aria-label="Search by bank, applicant or employee"></div>
+        <div class="month-control">
+          <label for="monthFilter">Month</label>
+          <select id="monthFilter" aria-label="Filter files by month"><option value="">All months</option>${monthOptions()}</select>
+        </div>
+        <button type="button" class="clear-action" id="clearFilters" ${search || month ? '' : 'hidden'}>Clear filters</button>
+        <button type="button" class="stats-toggle" id="toggleStats">${statsVisible ? 'Hide stats' : 'Show stats'}</button>
+        <button type="button" class="export-action" id="exportExcel"><span>${exportLabel()}</span><span aria-hidden="true">⇩</span></button>
+        <p id="filterStatus" class="form-status" role="status" aria-live="polite"></p>
+      </div>` : ''}
+      ${state.files.length ? `<div class="status-tabs" role="tablist" aria-label="File status">
+        ${[['all', 'All'], ['active', 'Active'], ['query', 'Query'], ['submitted', 'Submitted']].map(([key, label]) => `<button type="button" role="tab" class="status-tab ${activeTab === key ? 'is-active' : ''}" aria-selected="${activeTab === key}" data-status-tab="${key}">${label}<span>${tabCount(key)}</span></button>`).join('')}
+      </div>` : ''}
+      ${statsVisible ? statsMatrixHtml() : ''}
+      <div id="fileList">${state.files.length ? groupedFilesHtml() : `<div class="empty-state compact"><div class="empty-icon">＋</div><h3>No files yet</h3><p>Create your first file using the form above.</p></div>`}</div>
+      <div id="noMatches" class="empty-state compact" hidden><div class="empty-icon">⌕</div><h3>No matching files</h3><p>Try a different search or choose another month.</p></div>
+    </section>
+
+    <section class="panel" id="employees">
+      <div class="panel-heading"><div><h2>Employees</h2><p>Each employee gets a private link to their own files.</p></div><span class="count-pill">${state.employees.length}</span></div>
+      <form id="employeeForm" class="employee-form" novalidate>
+        <div class="field"><label for="newEmployee">Employee name</label><input id="newEmployee" name="name" placeholder="Enter employee name" autocomplete="off" required></div>
+        <button type="submit"><span>Add employee</span><span aria-hidden="true">＋</span></button>
+        <p id="employeeStatus" class="form-status" role="status" aria-live="polite"></p>
+      </form>
+      <div class="employee-list">
+        ${state.employees.length ? state.employees.map(employeeHtml).join('') : '<p class="empty-copy">No employees added yet.</p>'}
+      </div>
+    </section>
+
+    <section class="panel archive-panel" id="archiveData">
+      <div class="panel-heading"><div><p class="eyebrow">Data maintenance</p><h2>Download archive and clear file data</h2><p>Downloads a ZIP containing a complete Excel workbook, then removes files, updates, and assignment history. Employees and private links stay active.</p></div></div>
+      <div class="archive-warning"><strong>This cannot be undone.</strong> Type <code>download and clear</code> exactly. Data is cleared only after the ZIP has reached this browser.</div>
+      <div class="archive-controls">
+        <div class="field"><label for="archiveConfirmation">Confirmation phrase</label><input id="archiveConfirmation" autocomplete="off" spellcheck="false" placeholder="download and clear"></div>
+        <button type="button" id="archiveAndClear" class="destructive-button" disabled><span>Download ZIP & clear</span><span aria-hidden="true">⇩</span></button>
+      </div>
+      <p id="archiveStatus" class="form-status" role="status" aria-live="polite"></p>
+    </section>`;
+
+  wireEvents();
+  applyFilters();
+}
+
+function fileHtml(file) {
+  const status = statusKey(file);
+  return `<article class="file-card boss-file" data-file-card data-month="${monthKey(file.created_at)}" data-status="${status}" data-search="${esc(`${file.bank_name} ${file.applicant_name} ${file.employee_name || ''}`.toLowerCase())}">
+    <div class="file-title-row">
+      <div><span class="file-number">FILE #${file.sr_no}</span><span class="file-status status-${status}">${status === 'submitted' ? 'Submitted' : status.charAt(0).toUpperCase() + status.slice(1)}</span><h3>${esc(file.bank_name)}</h3><p class="applicant">${esc(file.applicant_name)}</p></div>
+      <div class="assignment"><span>Assigned to</span><strong>${esc(file.employee_name || 'Unassigned')}</strong><small>${fmtDate(file.created_at)}</small></div>
+    </div>
+    <form class="reassign-form" data-reassign-form data-file-id="${file.sr_no}">
+      <div class="field"><label for="reassign-${file.sr_no}">Move this file</label><select id="reassign-${file.sr_no}" name="employee_id">${employeeOptions(file.employee_id, true)}</select></div>
+      <button type="submit" class="secondary-action">Reassign</button>
+      <p class="form-status" role="status" aria-live="polite"></p>
+    </form>
+    <div class="details-grid">
+      <details><summary><span>Assignment history</span><span class="count-pill">${file.history.length}</span></summary>
+        <ol class="detail-list">${file.history.slice().reverse().map(item => `<li><span>Assigned to <strong>${esc(item.employee)}</strong></span><time>${fmt(item.at)}</time></li>`).join('')}</ol>
+      </details>
+      <details ${file.updates.length ? 'open' : ''}><summary><span>Employee updates</span><span class="count-pill">${file.updates.length}</span></summary>
+        ${file.updates.length ? `<ol class="detail-list">${file.updates.slice().reverse().map(update => `<li><span><span class="tag ${update.type}">${update.type}</span> ${update.note ? esc(update.note) : '<span class="muted">No note</span>'}</span><time>${fmt(update.at)} · ${esc(update.by)}</time></li>`).join('')}</ol>` : '<p class="empty-copy small">No updates yet.</p>'}
+      </details>
+    </div>
+  </article>`;
+}
+
+function employeeHtml(employee) {
+  return `<div class="employee-row">
+    <div class="employee-avatar">${esc(employee.name.charAt(0).toUpperCase() || '?')}</div>
+    <div class="employee-info"><strong>${esc(employee.name)}</strong><span class="${employee.active ? 'active-label' : 'inactive-label'}"><i></i>${employee.active ? 'Active' : 'Inactive'}</span></div>
+    <div class="employee-actions">
+      <button type="button" class="copy-action" data-copy="${employee.token}">Copy private link</button>
+      <button type="button" class="text-action ${employee.active ? 'danger-action' : ''}" data-toggle="${employee.id}">${employee.active ? 'Deactivate' : 'Activate'}</button>
+    </div>
+  </div>`;
+}
+
+function wireEvents() {
+  const searchInput = document.getElementById('fileSearch');
+  if (searchInput) searchInput.addEventListener('input', event => {
+    search = event.target.value;
+    applyFilters();
+  });
+  const monthFilter = document.getElementById('monthFilter');
+  if (monthFilter) monthFilter.addEventListener('change', event => {
+    month = event.target.value;
+    applyFilters();
+  });
+  app.querySelectorAll('[data-status-tab]').forEach(button => button.addEventListener('click', () => {
+    activeTab = button.dataset.statusTab;
+    app.querySelectorAll('[data-status-tab]').forEach(tab => {
+      const selected = tab.dataset.statusTab === activeTab;
+      tab.classList.toggle('is-active', selected);
+      tab.setAttribute('aria-selected', String(selected));
+    });
+    applyFilters();
+  }));
+  const clearFilters = document.getElementById('clearFilters');
+  if (clearFilters) clearFilters.addEventListener('click', () => {
+    search = '';
+    month = '';
+    document.getElementById('fileSearch').value = '';
+    document.getElementById('monthFilter').value = '';
+    applyFilters();
+  });
+  const exportExcel = document.getElementById('exportExcel');
+  if (exportExcel) exportExcel.addEventListener('click', downloadExcel);
+  const toggleStats = document.getElementById('toggleStats');
+  if (toggleStats) toggleStats.addEventListener('click', () => {
+    statsVisible = !statsVisible;
+    render();
+    if (statsVisible) requestAnimationFrame(() => document.getElementById('monthlyStats')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }));
+  });
+  const statsMonthFilter = document.getElementById('statsMonthFilter');
+  if (statsMonthFilter) statsMonthFilter.addEventListener('change', event => {
+    statsMonth = event.target.value;
+    render();
+    requestAnimationFrame(() => document.getElementById('monthlyStats')?.scrollIntoView({ block: 'nearest' }));
+  });
+
+  const newFileForm = document.getElementById('newFileForm');
+  if (newFileForm) {
+    newFileForm.addEventListener('input', event => {
+      if (event.target.name) draft[event.target.name] = event.target.value;
+    });
+    newFileForm.addEventListener('submit', createFile);
+  }
+
+  document.getElementById('employeeForm').addEventListener('submit', addEmployee);
+  app.querySelectorAll('[data-copy]').forEach(button => button.addEventListener('click', copyEmployeeLink));
+  app.querySelectorAll('[data-toggle]').forEach(button => button.addEventListener('click', toggleEmployee));
+  app.querySelectorAll('[data-reassign-form]').forEach(form => form.addEventListener('submit', reassignFile));
+  const archiveConfirmation = document.getElementById('archiveConfirmation');
+  const archiveButton = document.getElementById('archiveAndClear');
+  archiveConfirmation.addEventListener('input', () => {
+    archiveButton.disabled = archiveConfirmation.value !== 'download and clear';
+  });
+  archiveButton.addEventListener('click', archiveAndClear);
+}
+
+function applyFilters() {
+  const query = search.trim().toLowerCase();
+  let visible = 0;
+  app.querySelectorAll('[data-file-card]').forEach(card => {
+    const matchesSearch = !query || card.dataset.search.includes(query);
+    const matchesMonth = !month || card.dataset.month === month;
+    const matchesStatus = activeTab === 'all' || card.dataset.status === activeTab;
+    const match = matchesSearch && matchesMonth && matchesStatus;
+    card.hidden = !match;
+    if (match) visible += 1;
+  });
+  app.querySelectorAll('[data-month-group]').forEach(group => {
+    const shown = [...group.querySelectorAll('[data-file-card]')].filter(card => !card.hidden).length;
+    group.hidden = shown === 0;
+    const count = group.querySelector('[data-month-count]');
+    if (count) count.textContent = `${shown} ${shown === 1 ? 'file' : 'files'}`;
+  });
+  const empty = document.getElementById('noMatches');
+  if (empty) empty.hidden = !state.files.length || visible > 0;
+  const count = document.getElementById('fileCount');
+  if (count) count.textContent = search || month || activeTab !== 'all'
+    ? `Showing ${visible} of ${state.files.length} files`
+    : `${state.files.length} ${state.files.length === 1 ? 'file' : 'files'} in your workspace`;
+  const clear = document.getElementById('clearFilters');
+  if (clear) clear.hidden = !search && !month;
+  const exportButton = document.getElementById('exportExcel');
+  if (exportButton) {
+    exportButton.disabled = visible === 0;
+    if (!exportButton.dataset.busy) exportButton.querySelector('span:first-child').textContent = exportLabel();
+  }
+}
+
+async function archiveAndClear() {
+  const input = document.getElementById('archiveConfirmation');
+  const button = document.getElementById('archiveAndClear');
+  const status = document.getElementById('archiveStatus');
+  if (input.value !== 'download and clear') return;
+
+  button.disabled = true;
+  button.querySelector('span:first-child').textContent = 'Preparing archive…';
+  status.className = 'form-status muted';
+  status.textContent = 'Building the complete ZIP. Nothing has been cleared yet…';
+  let clearCompleted = false;
+  try {
+    const archiveResponse = await fetch('/api/archive', { cache: 'no-store' });
+    if (!archiveResponse.ok) {
+      const error = await archiveResponse.json().catch(() => ({}));
+      throw new Error(error.error || 'Could not create the archive');
+    }
+    const expectedFileCount = Number(archiveResponse.headers.get('X-Archive-File-Count'));
+    const expectedSnapshot = archiveResponse.headers.get('X-Archive-Snapshot') || '';
+    const blob = await archiveResponse.blob();
+    if (!blob.size || !Number.isSafeInteger(expectedFileCount) || !/^[a-f0-9]{32}$/.test(expectedSnapshot)) throw new Error('The archive could not be verified. Nothing was cleared.');
+
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `file-tracker-archive-${new Date().toISOString().slice(0, 10)}.zip`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+
+    status.textContent = 'ZIP received. Clearing only the archived file records…';
+    const result = await api('/api/archive', undefined, {
+      confirmation: input.value,
+      expected_file_count: expectedFileCount,
+      expected_snapshot: expectedSnapshot
+    });
+    clearCompleted = true;
+    notice = `Archive downloaded and ${result.cleared_files} file records cleared. Employees were kept.`;
+    search = '';
+    month = '';
+    activeTab = 'all';
+    await load();
+  } catch (error) {
+    status.className = 'form-status error-text';
+    status.textContent = clearCompleted
+      ? `File data was cleared, but the page could not refresh: ${error.message}`
+      : `${error.message} No clear was completed by this action.`;
+    button.disabled = input.value !== 'download and clear';
+    button.querySelector('span:first-child').textContent = 'Try download & clear again';
+  }
+}
+
+async function downloadExcel() {
+  const button = document.getElementById('exportExcel');
+  const status = document.getElementById('filterStatus');
+  const params = new URLSearchParams();
+  if (search.trim()) params.set('q', search.trim());
+  if (month) params.set('month', month);
+  button.dataset.busy = 'true';
+  button.disabled = true;
+  button.querySelector('span:first-child').textContent = 'Preparing…';
+  status.className = 'form-status muted';
+  status.textContent = 'Creating your Excel workbook…';
+  try {
+    const response = await fetch(`/api/export?${params}`, { cache: 'no-store' });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      throw new Error(error.error || 'Could not create the Excel file');
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `file-tracker-${month || 'all-months'}.xlsx`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    status.className = 'form-status success-text';
+    status.textContent = 'Excel file downloaded.';
+  } catch (error) {
+    status.className = 'form-status error-text';
+    status.textContent = error.message;
+  } finally {
+    delete button.dataset.busy;
+    applyFilters();
+  }
+}
+
+function setBusy(button, busy, label) {
+  button.disabled = busy;
+  if (label) button.querySelector('span:first-child').textContent = label;
+}
+
+function showPageError(message) {
+  let box = document.getElementById('pageError');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'pageError';
+    document.querySelector('.page-heading').insertAdjacentElement('afterend', box);
+  }
+  box.className = 'notice error';
+  box.innerHTML = `<span>!</span>${esc(message)}`;
+}
+
+async function createFile(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = document.getElementById('saveFile');
+  const status = document.getElementById('saveStatus');
+  const bank = form.elements.bank_name.value.trim();
+  const applicant = form.elements.applicant_name.value.trim();
+  const employeeId = form.elements.employee_id.value;
+  draft = { bank_name: bank, applicant_name: applicant, employee_id: employeeId };
+
+  if (!bank || !applicant || !employeeId) {
+    status.className = 'form-status error-text';
+    status.textContent = !bank ? 'Enter the bank name.' : !applicant ? 'Enter the applicant name.' : 'Choose an employee.';
+    (!bank ? form.elements.bank_name : !applicant ? form.elements.applicant_name : form.elements.employee_id).focus();
+    return;
+  }
+
+  setBusy(button, true, 'Saving…');
+  status.className = 'form-status muted';
+  status.textContent = 'Creating and assigning the file…';
+  try {
+    const result = await api('/api/boss', undefined, { action: 'addFile', bank_name: bank, applicant_name: applicant, employee_id: employeeId });
+    notice = `File #${result.sr_no} was created and assigned.`;
+    draft = { bank_name: '', applicant_name: '', employee_id: employeeId };
+    await load();
+  } catch (error) {
+    status.className = 'form-status error-text';
+    status.textContent = error.message;
+    setBusy(button, false, 'Try again');
+  }
+}
+
+async function addEmployee(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('button[type="submit"]');
+  const status = document.getElementById('employeeStatus');
+  const name = form.elements.name.value.trim();
+  if (!name) {
+    status.className = 'form-status error-text';
+    status.textContent = 'Enter the employee name.';
+    form.elements.name.focus();
+    return;
+  }
+  setBusy(button, true, 'Adding…');
+  status.className = 'form-status muted';
+  status.textContent = 'Creating the private employee link…';
+  try {
+    await api('/api/boss', undefined, { action: 'addEmployee', name });
+    notice = `${name} was added.`;
+    await load();
+  } catch (error) {
+    status.className = 'form-status error-text';
+    status.textContent = error.message;
+    setBusy(button, false, 'Try again');
+  }
+}
+
+async function copyEmployeeLink(event) {
+  const button = event.currentTarget;
+  const link = `${location.origin}/employee?t=${button.dataset.copy}`;
+  try {
+    await navigator.clipboard.writeText(link);
+  } catch {
+    const input = document.createElement('textarea');
+    input.value = link;
+    document.body.appendChild(input);
+    input.select();
+    document.execCommand('copy');
+    input.remove();
+  }
+  button.textContent = 'Copied ✓';
+  setTimeout(() => { button.textContent = 'Copy private link'; }, 1800);
+}
+
+async function toggleEmployee(event) {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    await api('/api/boss', undefined, { action: 'toggleEmployee', id: button.dataset.toggle });
+    notice = 'Employee access was updated.';
+    await load();
+  } catch (error) {
+    button.disabled = false;
+    notice = '';
+    showPageError(error.message);
+  }
+}
+
+async function reassignFile(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('button[type="submit"]');
+  const status = form.querySelector('.form-status');
+  button.disabled = true;
+  button.textContent = 'Moving…';
+  status.className = 'form-status muted';
+  status.textContent = 'Updating assignment…';
+  try {
+    await api('/api/boss', undefined, { action: 'reassign', file_id: form.dataset.fileId, employee_id: form.elements.employee_id.value });
+    notice = `File #${form.dataset.fileId} was reassigned.`;
+    await load();
+  } catch (error) {
+    status.className = 'form-status error-text';
+    status.textContent = error.message;
+    button.disabled = false;
+    button.textContent = 'Try again';
+  }
+}
+
+app.addEventListener('click', event => {
+  if (event.target.id === 'retry') load();
+});
+
+load();
+</script>
+</body>
+</html>

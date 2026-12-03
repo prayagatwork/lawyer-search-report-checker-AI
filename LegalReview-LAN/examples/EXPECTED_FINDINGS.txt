@@ -1,0 +1,13 @@
+DEMO_REPORT.pdf is fictional and contains deliberate issues:
+
+1. T.P. Scheme 12/A on page 1 versus 12 on page 2, for the same property.
+2. Conversion permission marked NO on page 1, but an order stated on page 2.
+3. Revenue mutation marked NO on page 1, but mutation stated on page 2.
+4. Tax receipts explicitly marked Not Provided on page 1.
+
+The absence of minors or litigation is not an error.
+The lender must check the underlying records; this file proves no legal title.
+
+After Windows setup, upload this PDF to check the entire office workflow.
+Review outputs are not guaranteed to be identical across hardware or model updates.
+Inspect the main VALIDATION.md for results on the actual source report.

@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>My files – File tracker</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="brand-mark">F</span><span>File tracker</span></div>
+  <div class="user-chip"><span class="online-dot"></span><span id="who">Employee portal</span></div>
+</header>
+<main id="app" class="page"><div class="loading-card"><span class="spinner"></span> Loading your files…</div></main>
+
+<script type="module">
+import { fmt, fmtDate, esc, api } from '/common.js';
+
+const token = new URLSearchParams(location.search).get('t') || '';
+const H = { 'x-token': token };
+const app = document.getElementById('app');
+const who = document.getElementById('who');
+let currentFiles = [];
+let search = '';
+let activeTab = 'all';
+let notice = '';
+const monthFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit' });
+
+function monthKey(value) {
+  const parts = monthFormatter.formatToParts(new Date(value));
+  return `${parts.find(part => part.type === 'year')?.value}-${parts.find(part => part.type === 'month')?.value}`;
+}
+
+function monthLabel(key) {
+  const [year, month] = key.split('-').map(Number);
+  return new Date(Date.UTC(year, month - 1, 1)).toLocaleDateString('en-IN', { timeZone: 'UTC', month: 'long', year: 'numeric' });
+}
+
+function statusKey(file) {
+  const latest = (file.updates || []).at(-1)?.type;
+  return latest === 'Query' ? 'query' : latest === 'Report' ? 'submitted' : 'active';
+}
+
+function tabCount(status) {
+  return status === 'all' ? currentFiles.length : currentFiles.filter(file => statusKey(file) === status).length;
+}
+
+function groupedFilesHtml() {
+  const groups = new Map();
+  currentFiles.forEach(file => {
+    const key = monthKey(file.created_at);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(file);
+  });
+  return [...groups.entries()].sort(([a], [b]) => b.localeCompare(a)).map(([key, files]) => `
+    <section class="month-group" data-month-group>
+      <div class="month-heading"><h3>${monthLabel(key)}</h3><span data-month-count>${files.length} files</span></div>
+      ${files.map(fileHtml).join('')}
+    </section>`).join('');
+}
+
+async function load() {
+  if (!token) {
+    app.innerHTML = errorState('This employee link is incomplete.', 'Ask your manager to copy the employee link again.');
+    return;
+  }
+  try {
+    const data = await api('/api/employee', H);
+    who.textContent = data.employee;
+    currentFiles = data.files;
+    render();
+  } catch (error) {
+    app.innerHTML = errorState(error.message, 'Check that this employee link is active, then try again.');
+  }
+}
+
+function errorState(title, detail) {
+  return `<section class="empty-state error-state">
+    <div class="empty-icon">!</div>
+    <h1>${esc(title)}</h1><p>${esc(detail)}</p>
+    <button type="button" id="retry">Try again</button>
+  </section>`;
+}
+
+function render() {
+  app.innerHTML = `
+    <div class="page-heading">
+      <div><p class="eyebrow">Employee workspace</p><h1>My assigned files</h1><p>Review files, raise a Query, or submit a report.</p></div>
+      <div class="stat-card"><strong>${tabCount('active')}</strong><span>${tabCount('active') === 1 ? 'active file' : 'active files'}</span></div>
+    </div>
+
+    ${notice ? `<div class="notice success" role="status"><span>✓</span>${esc(notice)}</div>` : ''}
+
+    <section class="panel files-panel">
+      <div class="panel-heading">
+        <div><h2>Files</h2><p>${currentFiles.length ? 'Search, open a file, and send an update.' : 'There are no files assigned to you.'}</p></div>
+        ${currentFiles.length ? `<div class="search-control"><span aria-hidden="true">⌕</span><input id="fileSearch" type="search" value="${esc(search)}" placeholder="Search bank or applicant" aria-label="Search by bank or applicant"></div>` : ''}
+      </div>
+      ${currentFiles.length ? `<div class="status-tabs" role="tablist" aria-label="File status">
+        ${[['all', 'All'], ['active', 'Active'], ['query', 'Query'], ['submitted', 'Submitted']].map(([key, label]) => `<button type="button" role="tab" class="status-tab ${activeTab === key ? 'is-active' : ''}" aria-selected="${activeTab === key}" data-status-tab="${key}">${label}<span>${tabCount(key)}</span></button>`).join('')}
+      </div>` : ''}
+      <div id="fileList">
+        ${currentFiles.length ? groupedFilesHtml() : `
+          <div class="empty-state compact"><div class="empty-icon">✓</div><h3>You’re all caught up</h3><p>New files will appear here when your manager assigns them.</p></div>`}
+      </div>
+      <div id="noMatches" class="empty-state compact" hidden><div class="empty-icon">⌕</div><h3>No matching files</h3><p>Try a different bank or applicant name.</p></div>
+    </section>`;
+
+  wireEvents();
+  applySearch();
+}
+
+function fileHtml(file) {
+  const updates = file.updates || [];
+  const status = statusKey(file);
+  return `<article class="file-card" data-file-card data-status="${status}" data-search="${esc(`${file.bank_name} ${file.applicant_name}`.toLowerCase())}">
+    <div class="file-title-row">
+      <div>
+        <span class="file-number">FILE #${file.sr_no}</span><span class="file-status status-${status}">${status === 'submitted' ? 'Submitted' : status.charAt(0).toUpperCase() + status.slice(1)}</span>
+        <h3>${esc(file.bank_name)}</h3>
+        <p class="applicant">${esc(file.applicant_name)}</p>
+      </div>
+      <div class="date-chip"><span>Received</span><strong>${fmtDate(file.created_at)}</strong></div>
+    </div>
+
+    <div class="timeline-block">
+      <div class="subheading"><h4>Updates</h4><span>${updates.length}</span></div>
+      ${updates.length ? `<ol class="timeline">${updates.slice().reverse().map(update => `
+        <li><span class="timeline-dot ${update.type.toLowerCase()}"></span><div><div><span class="tag ${update.type}">${update.type}</span><span class="timeline-time">${fmt(update.at)}</span></div>${update.note ? `<p>${esc(update.note)}</p>` : '<p class="muted">No note added</p>'}</div></li>`).join('')}</ol>` : '<p class="empty-copy">No updates have been sent for this file yet.</p>'}
+    </div>
+
+    <form class="update-form" data-update-form data-file-id="${file.sr_no}">
+      <div class="form-heading"><h4>Send an update</h4><p>The date and time are added automatically.</p></div>
+      <div class="update-fields">
+        <div class="field type-field"><label for="type-${file.sr_no}">Update type</label><select id="type-${file.sr_no}" name="type"><option value="Query">Query</option><option value="Report">Submit report</option></select></div>
+        <div class="field note-field"><label for="note-${file.sr_no}">Note <span>(optional)</span></label><input id="note-${file.sr_no}" name="note" maxlength="500" placeholder="Write a short note"></div>
+        <button type="submit" class="send-button"><span>Send update</span><span aria-hidden="true">→</span></button>
+      </div>
+      <p class="form-status" role="status" aria-live="polite"></p>
+    </form>
+  </article>`;
+}
+
+function wireEvents() {
+  const searchInput = document.getElementById('fileSearch');
+  if (searchInput) searchInput.addEventListener('input', event => {
+    search = event.target.value;
+    applySearch();
+  });
+  app.querySelectorAll('[data-status-tab]').forEach(button => button.addEventListener('click', () => {
+    activeTab = button.dataset.statusTab;
+    app.querySelectorAll('[data-status-tab]').forEach(tab => {
+      const selected = tab.dataset.statusTab === activeTab;
+      tab.classList.toggle('is-active', selected);
+      tab.setAttribute('aria-selected', String(selected));
+    });
+    applySearch();
+  }));
+  app.querySelectorAll('[data-update-form]').forEach(form => form.addEventListener('submit', sendUpdate));
+}
+
+function applySearch() {
+  const query = search.trim().toLowerCase();
+  let visible = 0;
+  app.querySelectorAll('[data-file-card]').forEach(card => {
+    const match = (!query || card.dataset.search.includes(query)) && (activeTab === 'all' || card.dataset.status === activeTab);
+    card.hidden = !match;
+    if (match) visible += 1;
+  });
+  app.querySelectorAll('[data-month-group]').forEach(group => {
+    const shown = [...group.querySelectorAll('[data-file-card]')].filter(card => !card.hidden).length;
+    group.hidden = shown === 0;
+    const count = group.querySelector('[data-month-count]');
+    if (count) count.textContent = `${shown} ${shown === 1 ? 'file' : 'files'}`;
+  });
+  const empty = document.getElementById('noMatches');
+  if (empty) empty.hidden = !currentFiles.length || visible > 0;
+}
+
+async function sendUpdate(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('button[type="submit"]');
+  const status = form.querySelector('.form-status');
+  const fileId = form.dataset.fileId;
+  const type = form.elements.type.value;
+  const note = form.elements.note.value.trim();
+
+  button.disabled = true;
+  button.classList.add('is-loading');
+  button.querySelector('span:first-child').textContent = 'Sending…';
+  status.className = 'form-status muted';
+  status.textContent = 'Saving your update securely…';
+
+  try {
+    await api('/api/employee', H, { file_id: fileId, type, note });
+    notice = `${type === 'Report' ? 'Report submitted' : 'Query sent'} for file #${fileId}.`;
+    await load();
+  } catch (error) {
+    status.className = 'form-status error-text';
+    status.textContent = error.message;
+    button.disabled = false;
+    button.classList.remove('is-loading');
+    button.querySelector('span:first-child').textContent = 'Try again';
+  }
+}
+
+app.addEventListener('click', event => {
+  if (event.target.id === 'retry') load();
+});
+
+load();
+</script>
+</body>
+</html>
